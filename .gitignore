@@ -1,0 +1,10 @@
+web crawler.txt
+.venv/
+__pycache__/
+*.pyc
+.env
+.vscode/
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
