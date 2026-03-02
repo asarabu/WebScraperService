@@ -1,12 +1,14 @@
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
 from app.core.config import settings
 
-# SQLAlchemy async URL format for aioodbc:
-# mssql+aioodbc:///?odbc_connect=<urlencoded_dsn>
-from urllib.parse import quote_plus
+# For aioodbc with SQL Server, we need to pass the connection string directly
+# without URL encoding the entire DSN
+DATABASE_URL = f"mssql+aioodbc:///?odbc_connect={settings.MSSQL_DSN}"
 
-odbc_connect = quote_plus(settings.MSSQL_DSN)
-DATABASE_URL = f"mssql+aioodbc:///?odbc_connect={odbc_connect}"
+print(f"\n=== DATABASE CONNECTION INFO ===")
+print(f"Raw DSN: {settings.MSSQL_DSN}")
+print(f"Database URL: {DATABASE_URL}")
+print(f"================================\n")
 
 engine = create_async_engine(
     DATABASE_URL,
@@ -20,6 +22,8 @@ AsyncSessionLocal = async_sessionmaker(
     expire_on_commit=False,
 )
 
-async def get_db_session() -> AsyncSession:
+from typing import AsyncGenerator
+
+async def get_db_session() -> AsyncGenerator[AsyncSession, None]:
     async with AsyncSessionLocal() as session:
         yield session

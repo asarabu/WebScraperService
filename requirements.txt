@@ -10,6 +10,7 @@ pydantic-settings==2.5.2
 
 SQLAlchemy==2.0.35
 aioodbc==0.5.0
+pyodbc
 
 tenacity==9.0.0
 python-dotenv==1.0.1

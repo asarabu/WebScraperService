@@ -13,4 +13,5 @@ app.include_router(query_router)
 
 @app.get("/")
 def health():
-    return {"status": "ok", "app": settings.APP_NAME}
+    print("HEALTH CHECK CALLED")
+    return {"status": "ok", "app": settings.APP_NAME, "test": "v2"}

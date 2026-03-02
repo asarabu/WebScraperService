@@ -1,3 +1,4 @@
+from datetime import datetime
 from sqlalchemy import String, Integer, Boolean, DateTime, ForeignKey
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func
@@ -13,7 +14,7 @@ class Link(Base):
     anchor_text: Mapped[str | None] = mapped_column(String(512))
     is_internal: Mapped[bool] = mapped_column(Boolean, nullable=False)
 
-    discovered_at_utc: Mapped[str] = mapped_column(
+    discovered_at_utc: Mapped[datetime] = mapped_column(
         DateTime(timezone=False),
         server_default=func.sysutcdatetime(),
         nullable=False,

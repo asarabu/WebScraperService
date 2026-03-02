@@ -17,7 +17,7 @@ def is_internal_link(start_url: str, candidate_url: str) -> bool:
     return (a.scheme, a.netloc) == (b.scheme, b.netloc)
 
 def extract_page(html: str, page_url: str, start_url: str) -> dict:
-    soup = BeautifulSoup(html, "lxml")
+    soup = BeautifulSoup(html, "html.parser")
 
     title = soup.title.get_text(strip=True) if soup.title else None
 

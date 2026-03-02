@@ -8,6 +8,7 @@ from app.services.fetcher import Fetcher
 from app.services.parser import extract_page
 from app.repositories.page_repo import PageRepository
 from app.repositories.link_repo import LinkRepository
+from app.db.session import AsyncSessionLocal
 
 logger = logging.getLogger("crawler")
 
@@ -39,45 +40,64 @@ class CrawlerService:
         start_url: str,
         max_depth: int,
         max_pages: int,
-        page_repo: PageRepository,
-        link_repo: LinkRepository,
     ) -> tuple[int, int, int]:
         """
         Returns: (pages_stored, links_stored, pages_attempted)
         """
+        print(f"\nCrawler.crawl_and_store called with:")
+        print(f"  start_url: {start_url}")
+        print(f"  max_depth: {max_depth}")
+        print(f"  max_pages: {max_pages}")
+        
         seen: set[str] = set()
         queue: asyncio.Queue[CrawlJob] = asyncio.Queue()
 
         await queue.put(CrawlJob(url=start_url, depth=0))
         seen.add(start_url)
+        print(f"Added start_url to queue")
 
         pages_stored = 0
         links_stored = 0
         pages_attempted = 0
+        counter_lock = asyncio.Lock()
+        should_exit = False
 
         async def worker():
-            nonlocal pages_stored, links_stored, pages_attempted
+            nonlocal pages_stored, links_stored, pages_attempted, should_exit
 
             while True:
-                job = await queue.get()
                 try:
-                    pages_attempted += 1
+                    job = await asyncio.wait_for(queue.get(), timeout=0.5)
+                except asyncio.TimeoutError:
+                    if should_exit:
+                        break
+                    continue
+                
+                try:
+                    print(f"\n[Worker] Processing: {job.url} (depth={job.depth})")
+                    logger.info(f"Processing job: {job.url} at depth {job.depth}")
+                    
+                    async with counter_lock:
+                        pages_attempted += 1
 
                     if job.depth > max_depth:
+                        logger.info(f"Skipping {job.url} - depth {job.depth} > max {max_depth}")
                         continue
 
                     async with self.semaphore:
-                        # Politeness delay (still recommended)
                         await asyncio.sleep(self.politeness_delay)
 
                         try:
+                            logger.info(f"Fetching {job.url}")
                             resp = await self.fetcher.get(job.url)
+                            logger.info(f"Fetched {job.url} - Status: {resp.status_code}")
                         except Exception as e:
-                            logger.warning("Fetch failed: %s (%s)", job.url, e)
+                            logger.error(f"Fetch failed: {job.url} - {e}", exc_info=True)
                             continue
 
                     status_code = resp.status_code
                     html = resp.text or ""
+                    logger.info(f"HTML length for {job.url}: {len(html)}")
 
                     parsed = extract_page(html=html, page_url=job.url, start_url=start_url)
 
@@ -85,18 +105,34 @@ class CrawlerService:
                         (parsed.get("main_text") or "").encode("utf-8")
                     ).hexdigest()
 
-                    page = await page_repo.upsert_page(
-                        url=job.url,
-                        title=parsed.get("title"),
-                        meta_description=parsed.get("meta_description"),
-                        main_text=parsed.get("main_text"),
-                        status_code=status_code,
-                        content_hash=content_hash,
-                    )
-                    pages_stored += 1
+                    # Create a new session for this worker
+                    async with AsyncSessionLocal() as session:
+                        page_repo = PageRepository(session)
+                        link_repo = LinkRepository(session)
+                        
+                        print(f"[Worker] Storing page {job.url}")
+                        logger.info(f"Storing page {job.url}")
+                        page = await page_repo.upsert_page(
+                            url=job.url,
+                            title=parsed.get("title"),
+                            meta_description=parsed.get("meta_description"),
+                            main_text=parsed.get("main_text"),
+                            status_code=status_code,
+                            content_hash=content_hash,
+                        )
+                        print(f"[Worker] Stored page with ID {page.id}")
+                        logger.info(f"Stored page {job.url} with ID {page.id}")
+                        
+                        async with counter_lock:
+                            pages_stored += 1
 
-                    links = parsed.get("links", [])
-                    links_stored += await link_repo.add_links(from_page_id=page.id, links=links)
+                        links = parsed.get("links", [])
+                        logger.info(f"Adding {len(links)} links from {job.url}")
+                        links_count = await link_repo.add_links(from_page_id=page.id, links=links)
+                        async with counter_lock:
+                            links_stored += links_count
+                        
+                        await session.commit()
 
                     # Enqueue internal links for crawling
                     if job.depth < max_depth:
@@ -112,7 +148,10 @@ class CrawlerService:
                                 continue
                             seen.add(to_url)
                             await queue.put(CrawlJob(url=to_url, depth=job.depth + 1))
-
+                
+                except Exception as e:
+                    print(f"[Worker] ERROR: {e}")
+                    logger.error(f"Worker error processing {job.url}: {e}", exc_info=True)
                 finally:
                     queue.task_done()
 
@@ -121,8 +160,7 @@ class CrawlerService:
 
         await queue.join()
 
-        for t in tasks:
-            t.cancel()
+        should_exit = True
         await asyncio.gather(*tasks, return_exceptions=True)
 
         return pages_stored, links_stored, pages_attempted

@@ -1,3 +1,4 @@
+from datetime import datetime
 from sqlalchemy import String, Text, Integer, DateTime
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func
@@ -16,7 +17,7 @@ class Page(Base):
     status_code: Mapped[int | None] = mapped_column(Integer)
     content_hash: Mapped[str | None] = mapped_column(String(64))
 
-    fetched_at_utc: Mapped[str] = mapped_column(
+    fetched_at_utc: Mapped[datetime] = mapped_column(
         DateTime(timezone=False),
         server_default=func.sysutcdatetime(),
         nullable=False,
