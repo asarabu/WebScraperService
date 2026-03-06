@@ -3,6 +3,7 @@ import hashlib
 import logging
 from dataclasses import dataclass
 from urllib.parse import urlparse
+from sqlalchemy.exc import DBAPIError
 
 from app.services.fetcher import Fetcher
 from app.services.parser import extract_page
@@ -105,34 +106,53 @@ class CrawlerService:
                         (parsed.get("main_text") or "").encode("utf-8")
                     ).hexdigest()
 
-                    # Create a new session for this worker
-                    async with AsyncSessionLocal() as session:
-                        page_repo = PageRepository(session)
-                        link_repo = LinkRepository(session)
-                        
-                        print(f"[Worker] Storing page {job.url}")
-                        logger.info(f"Storing page {job.url}")
-                        page = await page_repo.upsert_page(
-                            url=job.url,
-                            title=parsed.get("title"),
-                            meta_description=parsed.get("meta_description"),
-                            main_text=parsed.get("main_text"),
-                            status_code=status_code,
-                            content_hash=content_hash,
-                        )
-                        print(f"[Worker] Stored page with ID {page.id}")
-                        logger.info(f"Stored page {job.url} with ID {page.id}")
-                        
-                        async with counter_lock:
-                            pages_stored += 1
+                    # Retry logic for deadlocks
+                    max_retries = 3
+                    for attempt in range(max_retries):
+                        try:
+                            # Create a new session for this worker
+                            async with AsyncSessionLocal() as session:
+                                page_repo = PageRepository(session)
+                                link_repo = LinkRepository(session)
+                                
+                                print(f"[Worker] Storing page {job.url}")
+                                logger.info(f"Storing page {job.url}")
+                                page = await page_repo.upsert_page(
+                                    url=job.url,
+                                    title=parsed.get("title"),
+                                    meta_description=parsed.get("meta_description"),
+                                    main_text=parsed.get("main_text"),
+                                    status_code=status_code,
+                                    content_hash=content_hash,
+                                )
+                                print(f"[Worker] Stored page with ID {page.id}")
+                                logger.info(f"Stored page {job.url} with ID {page.id}")
+                                
+                                async with counter_lock:
+                                    pages_stored += 1
 
-                        links = parsed.get("links", [])
-                        logger.info(f"Adding {len(links)} links from {job.url}")
-                        links_count = await link_repo.add_links(from_page_id=page.id, links=links)
-                        async with counter_lock:
-                            links_stored += links_count
-                        
-                        await session.commit()
+                                links = parsed.get("links", [])
+                                logger.info(f"Adding {len(links)} links from {job.url}")
+                                links_count = await link_repo.add_links(from_page_id=page.id, links=links)
+                                async with counter_lock:
+                                    links_stored += links_count
+                                
+                                await session.commit()
+                                break  # Success, exit retry loop
+                                
+                        except DBAPIError as e:
+                            # Check if it's a deadlock (SQL Server error 1205)
+                            if "1205" in str(e) or "deadlock" in str(e).lower():
+                                if attempt < max_retries - 1:
+                                    wait_time = 0.1 * (2 ** attempt)  # Exponential backoff
+                                    logger.warning(f"Deadlock detected for {job.url}, retrying in {wait_time}s (attempt {attempt + 1}/{max_retries})")
+                                    await asyncio.sleep(wait_time)
+                                    continue
+                                else:
+                                    logger.error(f"Deadlock persisted after {max_retries} attempts for {job.url}")
+                                    raise
+                            else:
+                                raise
 
                     # Enqueue internal links for crawling
                     if job.depth < max_depth:
